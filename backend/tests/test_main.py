@@ -663,9 +663,55 @@ def test_health_check_putconn_called_on_db_error(monkeypatch):
     mock_pool.putconn.assert_called_once_with(mock_conn)
 
 
-def test_db_pool_is_threaded():
-    """FastAPI sync endpoints and _usage_executor share db_pool across threads."""
-    assert isinstance(main_module.db_pool, ThreadedConnectionPool)
+def test_lifespan_initializes_threaded_pool_and_cleans_up(monkeypatch):
+    """Startup initializes ThreadedConnectionPool, model, and Groq; shutdown closes resources."""
+    monkeypatch.setattr(main_module.settings, "database_url", "postgresql://u:p@h/db")
+    monkeypatch.setattr(main_module.settings, "groq_api_key", "gsk_test_key")
+    monkeypatch.setattr(main_module, "embedding_model", None)
+    monkeypatch.setattr(main_module, "db_pool", None)
+    monkeypatch.setattr(main_module, "groq_client", None)
+    mock_executor = MagicMock()
+    monkeypatch.setattr(main_module, "_usage_executor", mock_executor)
+
+    mock_model = MagicMock()
+    monkeypatch.setattr(main_module, "SentenceTransformer", MagicMock(return_value=mock_model))
+    mock_groq_cls = MagicMock()
+    monkeypatch.setattr(main_module, "Groq", mock_groq_cls)
+    mock_ensure = MagicMock()
+    monkeypatch.setattr(main_module, "ensure_usage_table", mock_ensure)
+
+    mock_conn = MagicMock(closed=0)
+    with patch("psycopg2.connect", return_value=mock_conn):
+        with TestClient(main_module.app):
+            assert isinstance(main_module.db_pool, ThreadedConnectionPool)
+            assert main_module.embedding_model is mock_model
+            mock_model.encode.assert_called_once_with("warmup")
+            mock_groq_cls.assert_called_once_with(api_key="gsk_test_key")
+            mock_ensure.assert_called_once()
+
+    assert main_module.db_pool is None
+    mock_conn.close.assert_called_once()
+    mock_executor.shutdown.assert_called_once_with(wait=True)
+
+
+@pytest.mark.parametrize(
+    "database_url,groq_api_key,missing_name",
+    [
+        ("", "gsk_test", "DATABASE_URL"),
+        ("   ", "gsk_test", "DATABASE_URL"),
+        ("postgresql://u:p@h/db", "", "GROQ_API_KEY"),
+        ("postgresql://u:p@h/db", "   ", "GROQ_API_KEY"),
+    ],
+)
+def test_lifespan_rejects_empty_required_env_vars(
+    monkeypatch, database_url, groq_api_key, missing_name
+):
+    monkeypatch.setattr(main_module.settings, "database_url", database_url)
+    monkeypatch.setattr(main_module.settings, "groq_api_key", groq_api_key)
+
+    with pytest.raises(RuntimeError, match=missing_name):
+        with TestClient(main_module.app):
+            pass
 
 
 def test_return_conn_discards_closed_connection(monkeypatch):

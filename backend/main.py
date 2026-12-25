@@ -22,26 +22,68 @@ load_dotenv()
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
-    database_url: str
-    groq_api_key: str
+    database_url: str = ""
+    groq_api_key: str = ""
     # Gates /api/usage; empty disables the endpoint entirely
     admin_key: str = ""
     # Groq doesn't expose a daily token limit in headers, so it's configured here
     daily_token_limit: int = 200_000
 
 
-# Initialize settings (fail fast on missing variables)
 settings = Settings()
 
-# Load embedding model once at startup (lightweight, ~22MB)
-print("Loading local sentence-transformers/all-MiniLM-L6-v2 embedding model...")
-embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
-embedding_model.encode("warmup")  # burn PyTorch JIT cost before first request
+# Runtime resources initialized in FastAPI lifespan (keeps module import side-effect free)
+embedding_model: SentenceTransformer | None = None
+db_pool: ThreadedConnectionPool | None = None
+groq_client: Groq | None = None
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    global embedding_model, db_pool, groq_client, _usage_executor
+
+    if not settings.database_url.strip():
+        raise RuntimeError("DATABASE_URL must be set and non-empty.")
+    if not settings.groq_api_key.strip():
+        raise RuntimeError("GROQ_API_KEY must be set and non-empty.")
+
+    if embedding_model is None:
+        # Load embedding model once at startup (lightweight, ~22MB)
+        print("Loading local sentence-transformers/all-MiniLM-L6-v2 embedding model...")
+        embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
+        embedding_model.encode("warmup")  # burn PyTorch JIT cost before first request
+
+    if db_pool is None:
+        # psycopg2 is synchronous; FastAPI runs sync (`def`) endpoints on a background thread pool.
+        db_pool = ThreadedConnectionPool(
+            1,
+            10,
+            dsn=settings.database_url,
+            keepalives=1,
+            keepalives_idle=30,
+            keepalives_interval=10,
+            keepalives_count=5,
+        )
+        print("Database connection pool initialized successfully with keepalives.")
+
+    if groq_client is None:
+        groq_client = Groq(api_key=settings.groq_api_key)
+
+    if _usage_executor is None:
+        _usage_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="usage-log"
+        )
+
     ensure_usage_table()
-    yield
+    try:
+        yield
+    finally:
+        if _usage_executor is not None:
+            _usage_executor.shutdown(wait=True)
+            _usage_executor = None
+        if db_pool is not None:
+            db_pool.closeall()
+            db_pool = None
 
 
 app = FastAPI(title="Fragrance Recommender API", lifespan=lifespan)
@@ -54,21 +96,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Initialize Database Connection Pool
-# Note: psycopg2 is synchronous. By declaring FastAPI endpoints as standard synchronous functions
-# (using `def` instead of `async def`), FastAPI automatically executes them on a background thread pool,
-# ensuring the event loop is never blocked.
-db_pool = ThreadedConnectionPool(
-    1,
-    10,
-    dsn=settings.database_url,
-    keepalives=1,
-    keepalives_idle=30,
-    keepalives_interval=10,
-    keepalives_count=5,
-)
-print("Database connection pool initialized successfully with keepalives.")
 
 
 def _return_conn(conn, *, failed: bool = False) -> None:
@@ -119,12 +146,6 @@ def ensure_usage_table() -> None:
         print(f"[usage] could not ensure usage_log table: {e}")
     finally:
         _return_conn(conn, failed=failed)
-
-
-# Initialize Groq Client
-groq_client = None
-if settings.groq_api_key:
-    groq_client = Groq(api_key=settings.groq_api_key)
 
 
 # Pydantic schemas
@@ -237,7 +258,7 @@ def health_check():
         "status": "healthy",
         "database": db_status,
         "groq": "configured" if groq_client else "unconfigured",
-        "local_embeddings": "loaded",
+        "local_embeddings": "loaded" if embedding_model else "unloaded",
     }
 
 
