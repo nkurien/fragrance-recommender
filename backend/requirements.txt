@@ -1,5 +1,3 @@
---extra-index-url https://download.pytorch.org/whl/cpu
-torch
 fastapi
 uvicorn
 groq
@@ -8,5 +6,8 @@ httpx
 pydantic-settings
 python-dotenv
 pgvector
-sentence-transformers==5.5.1
+onnxruntime>=1.29.0
+tokenizers
+numpy
+huggingface-hub
 pytest

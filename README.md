@@ -27,7 +27,7 @@ Embeddings are generated from notes and accords only, not name or brand, so matc
 | Frontend | React + Vite, deployed on Vercel |
 | Backend | FastAPI, deployed on Render |
 | Database | PostgreSQL + pgvector (Neon) |
-| Embeddings | sentence-transformers/all-MiniLM-L6-v2 (local, 384-dim) |
+| Embeddings | all-MiniLM-L6-v2 via ONNX Runtime (local, 384-dim) |
 | LLM (rewrite) | Groq -- gpt-oss-20b |
 | LLM (recommendation) | Groq -- gpt-oss-120b |
 
@@ -38,7 +38,7 @@ User (chat input)
     -> React frontend (Vercel)
     -> FastAPI backend (Render)
         -> gpt-oss-20b: rewrite query to structured scent profile + filters
-        -> all-MiniLM-L6-v2: embed rewritten profile (local)
+        -> all-MiniLM-L6-v2 (ONNX): embed rewritten profile (local)
         -> pgvector cosine search -> top 30 candidates (Neon)
         -> re-rank: 50% similarity + 35% log-popularity + 15% rating
         -> gpt-oss-120b: pick best 2-3, write descriptions

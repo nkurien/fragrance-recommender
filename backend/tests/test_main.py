@@ -688,7 +688,7 @@ def test_lifespan_initializes_threaded_pool_and_cleans_up(monkeypatch):
     monkeypatch.setattr(main_module, "_usage_executor", mock_executor)
 
     mock_model = MagicMock()
-    monkeypatch.setattr(main_module, "SentenceTransformer", MagicMock(return_value=mock_model))
+    monkeypatch.setattr(main_module, "OnnxEmbedder", MagicMock(return_value=mock_model))
     mock_groq_cls = MagicMock()
     monkeypatch.setattr(main_module, "Groq", mock_groq_cls)
     mock_ensure = MagicMock()
@@ -1123,3 +1123,48 @@ def test_usage_endpoint_handles_non_ascii_key(usage_client):
     client, _, _ = usage_client
     response = client.get("/api/usage", headers={"X-Admin-Key": "caf\u00e9".encode("latin-1")})
     assert response.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# OnnxEmbedder
+# ---------------------------------------------------------------------------
+
+
+def test_onnx_embedder_mean_pools_and_normalizes(monkeypatch):
+    import numpy as np
+    import embeddings as emb_module
+
+    fake_encoded = MagicMock()
+    fake_encoded.ids = [101, 2000, 102]
+    fake_encoded.attention_mask = [1, 1, 0]  # third token masked out
+    fake_encoded.type_ids = [0, 0, 0]
+
+    fake_tokenizer = MagicMock()
+    fake_tokenizer.encode.return_value = fake_encoded
+
+    fake_input_ids = MagicMock()
+    fake_input_ids.name = "input_ids"
+    fake_input_mask = MagicMock()
+    fake_input_mask.name = "attention_mask"
+    fake_input_types = MagicMock()
+    fake_input_types.name = "token_type_ids"
+
+    fake_session = MagicMock()
+    fake_session.get_inputs.return_value = [fake_input_ids, fake_input_mask, fake_input_types]
+    # Token 0 = [3, 0], Token 1 = [3, 8], Token 2 (masked) = [999, 999] -> mean = [3, 4] -> unit = [0.6, 0.8]
+    fake_session.run.return_value = [
+        np.array([[[3.0, 0.0], [3.0, 8.0], [999.0, 999.0]]], dtype=np.float32)
+    ]
+
+    monkeypatch.setattr(emb_module, "hf_hub_download", MagicMock(return_value="/tmp/fake"))
+    monkeypatch.setattr(emb_module.Tokenizer, "from_file", MagicMock(return_value=fake_tokenizer))
+    monkeypatch.setattr(emb_module.ort, "InferenceSession", MagicMock(return_value=fake_session))
+    monkeypatch.setattr(emb_module.ort, "disable_telemetry_events", MagicMock())
+
+    embedder = emb_module.OnnxEmbedder()
+    vec = embedder.encode("bergamot rose")
+
+    fake_tokenizer.no_padding.assert_called_once()
+    fake_tokenizer.enable_truncation.assert_called_once_with(max_length=256)
+    assert np.allclose(vec, np.array([0.6, 0.8], dtype=np.float32), atol=1e-6)
+    assert "token_type_ids" in fake_session.run.call_args[0][1]

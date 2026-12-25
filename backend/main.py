@@ -1,6 +1,8 @@
 import math
 import json
+import resource
 import secrets
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -13,7 +15,7 @@ from typing import Literal, Optional, List
 from groq import Groq, RateLimitError
 from psycopg2.pool import ThreadedConnectionPool
 from dotenv import load_dotenv
-from sentence_transformers import SentenceTransformer
+from embeddings import OnnxEmbedder
 
 # Load environment variables
 load_dotenv()
@@ -33,9 +35,22 @@ class Settings(BaseSettings):
 settings = Settings()
 
 # Runtime resources initialized in FastAPI lifespan (keeps module import side-effect free)
-embedding_model: SentenceTransformer | None = None
+embedding_model: OnnxEmbedder | None = None
 db_pool: ThreadedConnectionPool | None = None
 groq_client: Groq | None = None
+
+
+def _rss_mb() -> float:
+    """Current process RSS in MiB (Linux /proc/self/status, fallback to ru_maxrss)."""
+    try:
+        with open("/proc/self/status", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024.0
+    except OSError:
+        pass
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return rss / (1024 * 1024) if sys.platform == "darwin" else rss / 1024.0
 
 
 @asynccontextmanager
@@ -48,10 +63,11 @@ async def lifespan(_app: FastAPI):
         raise RuntimeError("GROQ_API_KEY must be set and non-empty.")
 
     if embedding_model is None:
-        # Load embedding model once at startup (lightweight, ~22MB)
-        print("Loading local sentence-transformers/all-MiniLM-L6-v2 embedding model...")
-        embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
-        embedding_model.encode("warmup")  # burn PyTorch JIT cost before first request
+        # Load ONNX embedding model once at startup (~90MB weights, no PyTorch)
+        print(f"Loading local ONNX all-MiniLM-L6-v2 embedding model... (rss={_rss_mb():.1f}MB)")
+        embedding_model = OnnxEmbedder()
+        embedding_model.encode("warmup")
+        print(f"ONNX embedding model ready. (rss={_rss_mb():.1f}MB)")
 
     if db_pool is None:
         # psycopg2 is synchronous; FastAPI runs sync (`def`) endpoints on a background thread pool.
@@ -712,7 +728,9 @@ def recommend(request: RecommendRequest):
             )
             yield json.dumps({"type": "token", "text": fallback}) + "\n"
 
-        print(f"[request] total={round((time.monotonic() - t_request) * 1000)}ms")
+        print(
+            f"[request] total={round((time.monotonic() - t_request) * 1000)}ms | rss={_rss_mb():.1f}MB"
+        )
         yield json.dumps({"type": "done"}) + "\n"
 
     return StreamingResponse(generate(), media_type="application/x-ndjson")
