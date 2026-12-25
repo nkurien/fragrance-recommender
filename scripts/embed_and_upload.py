@@ -115,7 +115,7 @@ cur.execute(
     "CREATE UNIQUE INDEX IF NOT EXISTS fragrances_name_brand_key ON fragrances (name, brand);"
 )
 
-execute_values(cur, insert_query, insert_data)
+execute_values(cur, insert_query, insert_data, page_size=1000)
 conn.commit()
 print(f"Successfully uploaded {len(insert_data)} fragrances to the database!")
 

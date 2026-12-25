@@ -149,6 +149,19 @@ class TestLoadFragrances:
         assert len(df) == 1
         assert df.iloc[0]["rating_count"] == 80
 
+    def test_dedupes_whitespace_variants_and_drops_blank_identity(self, tmp_path):
+        rows = [
+            {"name": "Test ", "brand": " Brand", "vote_count": 20},
+            {"name": "Test", "brand": "Brand", "vote_count": 80},
+            {"name": "   ", "brand": "Brand", "vote_count": 100},
+            {"name": "Valid", "brand": None, "vote_count": 100},
+        ]
+        df = load_fragrances(make_csv(tmp_path, rows))
+        assert len(df) == 1
+        assert df.iloc[0]["name"] == "Test"
+        assert df.iloc[0]["brand"] == "Brand"
+        assert df.iloc[0]["rating_count"] == 80
+
     def test_invalid_year_becomes_none(self, tmp_path):
         df = load_fragrances(make_csv(tmp_path, [{"year": 20}]))
         assert df.iloc[0]["year"] is None

@@ -49,7 +49,10 @@ def load_fragrances(csv_path: str, min_votes: int = MIN_VOTES) -> pd.DataFrame:
     top_notes, middle_notes, base_notes, main_accords, url, embedding_text.
     """
     df = pd.read_csv(csv_path, low_memory=False)
-    df = df[df["vote_count"].fillna(0) >= min_votes]
+    df = df[df["vote_count"].fillna(0) >= min_votes].copy()
+    df["name"] = df["name"].astype("string").str.strip()
+    df["brand"] = df["brand"].astype("string").str.strip()
+    df = df[df["name"].notna() & (df["name"] != "") & df["brand"].notna() & (df["brand"] != "")]
     df = df.sort_values("vote_count", ascending=False)
     df = df.drop_duplicates(["name", "brand"], keep="first")
 
@@ -72,8 +75,8 @@ def load_fragrances(csv_path: str, min_votes: int = MIN_VOTES) -> pd.DataFrame:
 
     out = pd.DataFrame(
         {
-            "name": df["name"].str.strip(),
-            "brand": df["brand"].str.strip(),
+            "name": df["name"],
+            "brand": df["brand"],
             "gender": gender,
             "rating": df["rating_avg"],
             "rating_count": df["vote_count"].astype(int),
