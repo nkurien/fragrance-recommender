@@ -70,6 +70,23 @@ db_pool = ThreadedConnectionPool(
 )
 print("Database connection pool initialized successfully with keepalives.")
 
+
+def _return_conn(conn, *, failed: bool = False) -> None:
+    """Return a connection to the pool, rolling back on error and discarding broken ones."""
+    if conn is None:
+        return
+    closed = getattr(conn, "closed", 0)
+    broken = isinstance(closed, int) and closed != 0
+    if failed and not broken:
+        try:
+            conn.rollback()
+        except Exception:
+            broken = True
+    if broken:
+        db_pool.putconn(conn, close=True)
+    else:
+        db_pool.putconn(conn)
+
 USAGE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS usage_log (
     id BIGSERIAL PRIMARY KEY,
@@ -91,18 +108,17 @@ CREATE INDEX IF NOT EXISTS usage_log_ts_idx ON usage_log (ts);
 def ensure_usage_table() -> None:
     """Idempotently create usage_log so deploys need no manual migration."""
     conn = None
+    failed = False
     try:
         conn = db_pool.getconn()
         with conn.cursor() as cur:
             cur.execute(USAGE_TABLE_SQL)
         conn.commit()
     except Exception as e:
-        if conn:
-            conn.rollback()
+        failed = True
         print(f"[usage] could not ensure usage_log table: {e}")
     finally:
-        if conn:
-            db_pool.putconn(conn)
+        _return_conn(conn, failed=failed)
 
 
 # Initialize Groq Client
@@ -204,17 +220,18 @@ def health_check():
     db_status = "unconfigured"
     if db_pool:
         conn = None
+        failed = False
         try:
             conn = db_pool.getconn()
-            cur = conn.cursor()
-            cur.execute("SELECT 1;")
-            cur.fetchone()
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1;")
+                cur.fetchone()
             db_status = "healthy"
         except Exception as e:
+            failed = True
             db_status = f"error: {str(e)}"
         finally:
-            if conn:
-                db_pool.putconn(conn)
+            _return_conn(conn, failed=failed)
 
     return {
         "status": "healthy",
@@ -240,6 +257,7 @@ def _int_header(headers, name: str) -> int | None:
 
 def _insert_usage(row: tuple) -> None:
     conn = None
+    failed = False
     try:
         conn = db_pool.getconn()
         with conn.cursor() as cur:
@@ -254,12 +272,10 @@ def _insert_usage(row: tuple) -> None:
             )
         conn.commit()
     except Exception as e:
-        if conn:
-            conn.rollback()
+        failed = True
         print(f"[usage] insert failed: {e}")
     finally:
-        if conn:
-            db_pool.putconn(conn)
+        _return_conn(conn, failed=failed)
 
 
 def record_usage(stage: str, model: str, usage, latency_ms: int, headers) -> None:
@@ -362,16 +378,17 @@ def usage_dashboard(x_admin_key: str | None = Header(default=None)):
         raise HTTPException(status_code=401, detail="Invalid admin key")
 
     conn = None
+    failed = False
     try:
         conn = db_pool.getconn()
         with conn.cursor() as cur:
             return _usage_summary(cur)
     except Exception as e:
+        failed = True
         print(f"[usage] summary failed: {e}")
         raise HTTPException(status_code=500, detail="Could not load usage data")
     finally:
-        if conn:
-            db_pool.putconn(conn)
+        _return_conn(conn, failed=failed)
 
 
 def rewrite_query(description: str, history: list, gender: str | None = None) -> dict:
@@ -456,31 +473,34 @@ def recommend(request: RecommendRequest):
         raise HTTPException(status_code=500, detail="Groq API client is unconfigured.")
 
     def generate():
-        # --- Stage 1: rewrite + vector search (blocking, no yields yet) ---
+        # --- Stage 1: rewrite + embedding (no DB connection held), then vector search ---
         t_request = time.monotonic()
-        conn = None
         matches = []
-        brand_hint = None
-        db_error = None
+
+        history_dicts = [
+            {"role": m.role, "content": m.content} for m in (request.history or [])
+        ]
+        rewrite = rewrite_query(
+            request.description, history_dicts, gender=request.gender
+        )
+
+        embedding_query = rewrite.get("embedding_text") or request.description
+        exclude_name = rewrite.get("exclude_name")
+        brand_filter = rewrite.get("brand_filter") if not exclude_name else None
+        brand_hint = rewrite.get("brand_filter")
 
         try:
-            conn = db_pool.getconn()
-
-            history_dicts = [
-                {"role": m.role, "content": m.content} for m in (request.history or [])
-            ]
-            rewrite = rewrite_query(
-                request.description, history_dicts, gender=request.gender
-            )
-
-            embedding_query = rewrite.get("embedding_text") or request.description
-            exclude_name = rewrite.get("exclude_name")
-            brand_filter = rewrite.get("brand_filter") if not exclude_name else None
-            brand_hint = rewrite.get("brand_filter")
-
             query_vector = get_query_embedding(embedding_query)
+        except Exception as e:
+            detail = e.detail if isinstance(e, HTTPException) else str(e)
+            yield json.dumps({"type": "error", "detail": detail}) + "\n"
+            return
 
-            cur = conn.cursor()
+        conn = None
+        failed = False
+        db_error = None
+        try:
+            conn = db_pool.getconn()
             conditions, filter_params = _build_conditions(
                 request.gender, brand_filter, exclude_name
             )
@@ -493,8 +513,9 @@ def recommend(request: RecommendRequest):
                 ORDER BY distance LIMIT 30;
             """
             t_db = time.monotonic()
-            cur.execute(query_sql, [query_vector] + filter_params)
-            rows = cur.fetchall()
+            with conn.cursor() as cur:
+                cur.execute(query_sql, [query_vector] + filter_params)
+                rows = cur.fetchall()
             print(f"[db] {round((time.monotonic() - t_db) * 1000)}ms | {len(rows)} rows")
 
             scored = _score_and_rank(rows)
@@ -521,11 +542,11 @@ def recommend(request: RecommendRequest):
                     )
                 )
         except Exception as e:
+            failed = True
             print(f"Database query error: {e}")
             db_error = str(e)
         finally:
-            if conn:
-                db_pool.putconn(conn)
+            _return_conn(conn, failed=failed)
 
         if db_error:
             yield json.dumps({"type": "error", "detail": f"Database query failed: {db_error}"}) + "\n"

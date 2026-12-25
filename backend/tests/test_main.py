@@ -414,7 +414,9 @@ def client_with_mocks(monkeypatch):
     fake_row = make_row(name="bal-d-afrique", brand="byredo", distance=0.15)
     mock_cur = MagicMock()
     mock_cur.fetchall.return_value = [fake_row]
+    mock_cur.__enter__.return_value = mock_cur
     mock_conn = MagicMock()
+    mock_conn.closed = 0
     mock_conn.cursor.return_value = mock_cur
     mock_pool = MagicMock()
     mock_pool.getconn.return_value = mock_conn
@@ -609,6 +611,7 @@ def test_health_check_putconn_called_on_db_error(monkeypatch):
     """putconn must be called even when the DB query raises, so the connection
     is returned to the pool and doesn't leak."""
     mock_conn = MagicMock()
+    mock_conn.closed = 0
     mock_conn.cursor.side_effect = Exception("db is down")
 
     mock_pool = MagicMock()
@@ -622,12 +625,104 @@ def test_health_check_putconn_called_on_db_error(monkeypatch):
 
     assert response.status_code == 200
     assert "error" in response.json()["database"]
+    mock_conn.rollback.assert_called_once()
     mock_pool.putconn.assert_called_once_with(mock_conn)
 
 
 def test_db_pool_is_threaded():
     """FastAPI sync endpoints and _usage_executor share db_pool across threads."""
     assert isinstance(main_module.db_pool, ThreadedConnectionPool)
+
+
+def test_return_conn_discards_closed_connection(monkeypatch):
+    pool, conn = _pool_with_conn()
+    conn.closed = 1
+    monkeypatch.setattr(main_module, "db_pool", pool)
+
+    main_module._return_conn(conn, failed=True)
+
+    conn.rollback.assert_not_called()
+    pool.putconn.assert_called_once_with(conn, close=True)
+
+
+def test_return_conn_discards_connection_when_rollback_fails(monkeypatch):
+    pool, conn = _pool_with_conn()
+    conn.closed = 0
+    conn.rollback.side_effect = Exception("connection already closed")
+    monkeypatch.setattr(main_module, "db_pool", pool)
+
+    main_module._return_conn(conn, failed=True)
+
+    pool.putconn.assert_called_once_with(conn, close=True)
+
+
+def test_recommend_does_not_hold_db_conn_during_rewrite_or_embedding(monkeypatch):
+    """DB connection should only be acquired after rewrite_query and embedding succeed."""
+    call_order = []
+
+    mock_embed = MagicMock()
+
+    def fake_encode(text):
+        call_order.append("embed")
+        arr = MagicMock()
+        arr.tolist.return_value = [0.0] * 384
+        return arr
+
+    mock_embed.encode.side_effect = fake_encode
+    monkeypatch.setattr(main_module, "embedding_model", mock_embed)
+
+    mock_groq = MagicMock()
+
+    def fake_groq_create(*args, **kwargs):
+        if kwargs.get("stream"):
+            call_order.append("recommend_llm")
+            return _mock_groq_stream("Nice pick.")
+        call_order.append("rewrite_llm")
+        return _mock_groq_response(
+            '{"embedding_text": "Notes: rose", "brand_filter": null, "exclude_name": null}'
+        )
+
+    mock_groq.chat.completions.with_raw_response.create.side_effect = fake_groq_create
+    monkeypatch.setattr(main_module, "groq_client", mock_groq)
+
+    mock_cur = MagicMock()
+    mock_cur.fetchall.return_value = [make_row(name="Slow Dance", brand="Byredo")]
+    mock_cur.__enter__.return_value = mock_cur
+    mock_conn = MagicMock()
+    mock_conn.closed = 0
+    mock_conn.cursor.return_value = mock_cur
+    mock_pool = MagicMock()
+
+    def fake_getconn():
+        call_order.append("getconn")
+        return mock_conn
+
+    def fake_putconn(*args, **kwargs):
+        call_order.append("putconn")
+
+    mock_pool.getconn.side_effect = fake_getconn
+    mock_pool.putconn.side_effect = fake_putconn
+    monkeypatch.setattr(main_module, "db_pool", mock_pool)
+
+    client = TestClient(main_module.app)
+    response = client.post("/api/recommend", json={"description": "floral"})
+    assert response.status_code == 200
+    assert call_order == ["rewrite_llm", "embed", "getconn", "putconn", "recommend_llm"]
+
+
+def test_recommend_skips_db_when_embedding_fails(client_with_mocks, monkeypatch):
+    mock_groq, _, client = client_with_mocks
+    mock_groq.chat.completions.with_raw_response.create.return_value = _mock_groq_response(
+        '{"embedding_text": "Notes: rose", "brand_filter": null, "exclude_name": null}'
+    )
+    main_module.embedding_model.encode.side_effect = RuntimeError("model crash")
+
+    response = client.post("/api/recommend", json={"description": "floral"})
+    assert response.status_code == 200
+    events = [json.loads(line) for line in response.text.strip().splitlines()]
+    assert events[0]["type"] == "error"
+    assert "embedding" in events[0]["detail"].lower()
+    main_module.db_pool.getconn.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -720,6 +815,7 @@ def test_recommend_records_streamed_usage(client_with_mocks, no_usage_writes):
 
 def _pool_with_conn():
     conn = MagicMock()
+    conn.closed = 0
     pool = MagicMock()
     pool.getconn.return_value = conn
     return pool, conn
