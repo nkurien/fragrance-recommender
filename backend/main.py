@@ -176,11 +176,6 @@ class FragranceMatch(BaseModel):
     popularity_score: Optional[float]
 
 
-class RecommendResponse(BaseModel):
-    recommendation: str
-    matches: List[FragranceMatch]
-
-
 POPULARITY_ANCHOR = math.log1p(50_000)
 
 
@@ -208,11 +203,10 @@ def _build_conditions(
 
 def _score_and_rank(rows: list) -> list:
     """Re-rank DB rows: 50% similarity + 35% log-popularity + 15% rating."""
-    max_log_count = max((math.log1p(r[4] or 0) for r in rows), default=1) or 1
     scored = []
     for row in rows:
-        similarity = 1 - row[11]
-        popularity = math.log1p(row[4] or 0) / max_log_count
+        similarity = max(0.0, 1 - row[11])
+        popularity = min(math.log1p(row[4] or 0) / POPULARITY_ANCHOR, 1.0)
         quality = (float(row[3]) / 5.0) if row[3] is not None else 0
         score = 0.50 * similarity + 0.35 * popularity + 0.15 * quality
         scored.append((score, row))
@@ -349,7 +343,9 @@ def _usage_summary(cur) -> dict:
         """
         SELECT DISTINCT ON (model) model, ts, limit_requests, remaining_requests,
                limit_tokens, remaining_tokens
-        FROM usage_log WHERE limit_requests IS NOT NULL ORDER BY model, ts DESC
+        FROM usage_log
+        WHERE limit_requests IS NOT NULL AND ts > now() - interval '24 hours'
+        ORDER BY model, ts DESC
         """
     )
     for r in cur.fetchall():
@@ -374,7 +370,8 @@ def _usage_summary(cur) -> dict:
 
     cur.execute(
         """
-        SELECT ts::date, COUNT(*), COALESCE(SUM(prompt_tokens + completion_tokens), 0)
+        SELECT ts::date, COUNT(*),
+               COALESCE(SUM(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)), 0)
         FROM usage_log WHERE ts > now() - interval '7 days' GROUP BY 1 ORDER BY 1
         """
     )

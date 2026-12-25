@@ -230,6 +230,7 @@ def test_score_and_rank_descending_order():
     [
         (0.0, 5.0, 100000),
         (1.0, 0.0, 0),
+        (1.5, 0.0, 0),
         (0.5, None, None),
         (0.99, 4.9, 1),
     ],
@@ -239,6 +240,16 @@ def test_score_and_rank_score_bounds(distance, rating, rating_count):
     scored = _score_and_rank(rows)
     score = scored[0][0]
     assert 0.0 <= score <= 1.0
+
+
+def test_score_and_rank_uses_fixed_popularity_anchor():
+    """A fragrance's score shouldn't depend on the max review count of other rows in the batch."""
+    niche = make_row(name="niche", distance=0.2, rating=4.0, rating_count=20)
+    mainstream = make_row(name="mainstream", distance=0.2, rating=4.0, rating_count=50_000)
+
+    score_alone = _score_and_rank([niche])[0][0]
+    scores_with_mainstream = {row[0]: s for s, row in _score_and_rank([niche, mainstream])}
+    assert scores_with_mainstream["niche"] == pytest.approx(score_alone)
 
 
 # ---------------------------------------------------------------------------
@@ -1056,6 +1067,11 @@ def test_usage_summary_includes_model_with_limits_but_no_recent_traffic():
     (m,) = out["models"]
     assert m["requests_24h"] == 0 and m["tokens_24h"] == 0
     assert m["remaining_requests"] == 950
+
+    limit_sql = cur.execute.call_args_list[1][0][0]
+    days_sql = cur.execute.call_args_list[2][0][0]
+    assert "interval '24 hours'" in limit_sql
+    assert "COALESCE(prompt_tokens, 0)" in days_sql
 
 
 @pytest.fixture()
