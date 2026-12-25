@@ -16,7 +16,7 @@ Embeddings are generated from notes and accords only, not name or brand, so matc
 
 **Why embed from notes/accords only?** Including the fragrance name or brand in the embedding would make "Aventus" match "Aventus" by name similarity rather than scent. The embeddings intentionally know nothing about identity, only smell.
 
-**Why a query rewrite stage?** Raw conversational input maps poorly to the `Notes: X. Accords: Y` format the embedding corpus was built on. A fast 8b model restructures the query into that format before embedding, which significantly improves retrieval quality. It also extracts brand and exclusion filters so "similar to Aventus by Creed" does not restrict results to Creed.
+**Why a query rewrite stage?** Raw conversational input maps poorly to the `Notes: X. Accords: Y` format the embedding corpus was built on. A fast 20b model (gpt-oss-20b) restructures the query into that format before embedding, which significantly improves retrieval quality. It also extracts brand and exclusion filters so "similar to Aventus by Creed" does not restrict results to Creed.
 
 **Why log-scale popularity?** Review counts range from single digits to 100k+. Log-scaling with a 50k anchor compresses that range into a meaningful signal without letting mainstream fragrances dominate every result.
 
