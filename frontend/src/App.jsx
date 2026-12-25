@@ -68,10 +68,11 @@ export default function App() {
   // UI is never permanently locked.
   useEffect(() => {
     const apiUrl = import.meta.env.VITE_API_URL || '';
+    const controller = new AbortController();
     let done = false;
 
-    const interval = setInterval(() => {
-      fetch(`${apiUrl}/api/health`)
+    const ping = () => {
+      fetch(`${apiUrl}/api/health`, { signal: controller.signal })
         .then(r => {
           if (r.ok && !done) {
             done = true;
@@ -80,18 +81,10 @@ export default function App() {
           }
         })
         .catch(() => {}); // keep retrying
-    }, 3000);
+    };
 
-    // Fire the first ping immediately instead of waiting 3s
-    fetch(`${apiUrl}/api/health`)
-      .then(r => {
-        if (r.ok && !done) {
-          done = true;
-          setBackendReady(true);
-          clearInterval(interval);
-        }
-      })
-      .catch(() => {});
+    const interval = setInterval(ping, 3000);
+    ping(); // Fire the first ping immediately instead of waiting 3s
 
     // Fallback: unblock after 30s no matter what
     const timeout = setTimeout(() => {
@@ -103,14 +96,17 @@ export default function App() {
     }, 30000);
 
     return () => {
+      done = true;
+      controller.abort();
       clearInterval(interval);
       clearTimeout(timeout);
     };
   }, []);
 
-  // Scroll to bottom when messages list updates
+  // Scroll to bottom when messages list updates; avoid smooth-scroll thrashing per token
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const isStreaming = Boolean(messages[messages.length - 1]?.streaming);
+    messagesEndRef.current?.scrollIntoView({ behavior: isStreaming ? 'auto' : 'smooth' });
   }, [messages, awaitingToken]);
 
   const handleSend = async (e) => {
@@ -126,11 +122,15 @@ export default function App() {
     try {
       const apiUrl = import.meta.env.VITE_API_URL || '';
 
-      // Build conversation history from prior messages, excluding the initial greeting
-      const history = messages.slice(1).map(m => ({
-        role: m.sender === 'user' ? 'user' : 'assistant',
-        content: m.text
-      }));
+      // Build conversation history from prior messages, excluding initial greeting and error bubbles
+      const history = messages
+        .slice(1)
+        .filter(m => !m.isError)
+        .slice(-6)
+        .map(m => ({
+          role: m.sender === 'user' ? 'user' : 'assistant',
+          content: m.text
+        }));
 
       const response = await fetch(`${apiUrl}/api/recommend`, {
         method: 'POST',
@@ -170,11 +170,10 @@ export default function App() {
           try {
             const event = JSON.parse(line);
             if (event.type === 'matches') {
-              if (event.data && event.data.length > 0) {
-                setMatches(event.data);
-                setVisibleCount(5);
-                setHasNewResults(true);
-              }
+              const nextMatches = Array.isArray(event.data) ? event.data : [];
+              setMatches(nextMatches);
+              setVisibleCount(5);
+              setHasNewResults(nextMatches.length > 0);
             } else if (event.type === 'token') {
               if (!gotFirstToken) {
                 gotFirstToken = true;
@@ -200,7 +199,11 @@ export default function App() {
       // Replace the placeholder (or add new) error message
       setMessages(prev => {
         const last = prev[prev.length - 1];
-        const errMsg = { sender: 'sommelier', text: "My apologies. I encountered a slight disturbance in the air while sniffing out notes. Please make sure the backend is active and try again shortly!" };
+        const errMsg = {
+          sender: 'sommelier',
+          text: "My apologies. I encountered a slight disturbance in the air while sniffing out notes. Please make sure the backend is active and try again shortly!",
+          isError: true,
+        };
         return last && last.streaming ? [...prev.slice(0, -1), errMsg] : [...prev, errMsg];
       });
     } finally {
@@ -326,12 +329,14 @@ export default function App() {
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
                 placeholder={backendReady ? 'Describe your perfect fragrance profile...' : 'Warming up sommelier...'}
+                aria-label="Describe your fragrance preferences"
                 className={`text-input${!backendReady ? ' warming-up' : ''}`}
                 disabled={loading || !backendReady}
               />
               <select
                 value={genderFilter}
                 onChange={(e) => setGenderFilter(e.target.value)}
+                aria-label="Filter by gender"
                 className="gender-select"
                 disabled={loading}
               >
@@ -340,7 +345,12 @@ export default function App() {
                 <option value="women">Female</option>
                 <option value="men">Male</option>
               </select>
-              <button type="submit" disabled={loading || !inputText.trim() || !backendReady} className="send-button">
+              <button
+                type="submit"
+                disabled={loading || !inputText.trim() || !backendReady}
+                aria-label="Send message"
+                className="send-button"
+              >
                 <SendIcon />
               </button>
             </form>
@@ -361,14 +371,18 @@ export default function App() {
           ) : (
             <div className="matches-list">
               {matches.slice(0, visibleCount).map((match) => {
-                const Tag = match.url ? 'a' : 'div';
-                const linkProps = match.url
-                  ? { href: match.url, target: '_blank', rel: 'noopener noreferrer' }
+                const safeUrl = match.url && /^https?:\/\//i.test(match.url) ? match.url : null;
+                const Tag = safeUrl ? 'a' : 'div';
+                const linkProps = safeUrl
+                  ? { href: safeUrl, target: '_blank', rel: 'noopener noreferrer' }
                   : {};
+                const genderLabel = match.gender
+                  ? match.gender[0].toUpperCase() + match.gender.slice(1)
+                  : 'Unisex';
                 return (
                   <Tag
-                    key={match.name + match.brand}
-                    className={`match-card${match.url ? ' match-card--linked' : ''}`}
+                    key={`${match.brand}::${match.name}`}
+                    className={`match-card${safeUrl ? ' match-card--linked' : ''}`}
                     {...linkProps}
                   >
                     <div className="match-header">
@@ -379,7 +393,7 @@ export default function App() {
                         </div>
                         <div className="match-brand">{match.brand}</div>
                       </div>
-                      {match.url && <span className="match-link-icon">↗</span>}
+                      {safeUrl && <span className="match-link-icon">↗</span>}
                     </div>
                     <div className="match-scores">
                       {match.match_score != null && (
@@ -394,11 +408,11 @@ export default function App() {
                       )}
                     </div>
                     <div className="match-meta">
-                      <span>{match.gender || 'Unisex'}</span>
-                      {match.rating && (
+                      <span>{genderLabel}</span>
+                      {match.rating != null && (
                         <span className="rating-badge">★ {match.rating.toFixed(1)}/5</span>
                       )}
-                      {match.rating_count && (
+                      {match.rating_count != null && (
                         <span className="rating-count">{match.rating_count.toLocaleString()} reviews</span>
                       )}
                     </div>
