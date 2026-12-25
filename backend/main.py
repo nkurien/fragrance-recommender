@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import Optional, List
 from groq import Groq, RateLimitError
-from psycopg2.pool import SimpleConnectionPool
+from psycopg2.pool import ThreadedConnectionPool
 from dotenv import load_dotenv
 from sentence_transformers import SentenceTransformer
 
@@ -59,7 +59,7 @@ app.add_middleware(
 # Note: psycopg2 is synchronous. By declaring FastAPI endpoints as standard synchronous functions
 # (using `def` instead of `async def`), FastAPI automatically executes them on a background thread pool,
 # ensuring the event loop is never blocked.
-db_pool = SimpleConnectionPool(
+db_pool = ThreadedConnectionPool(
     1,
     10,
     dsn=settings.database_url,

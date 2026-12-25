@@ -7,6 +7,7 @@ import json
 import pytest
 from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
+from psycopg2.pool import ThreadedConnectionPool
 
 import main as main_module
 from main import _build_conditions, _score_and_rank, rewrite_query
@@ -622,6 +623,11 @@ def test_health_check_putconn_called_on_db_error(monkeypatch):
     assert response.status_code == 200
     assert "error" in response.json()["database"]
     mock_pool.putconn.assert_called_once_with(mock_conn)
+
+
+def test_db_pool_is_threaded():
+    """FastAPI sync endpoints and _usage_executor share db_pool across threads."""
+    assert isinstance(main_module.db_pool, ThreadedConnectionPool)
 
 
 # ---------------------------------------------------------------------------
