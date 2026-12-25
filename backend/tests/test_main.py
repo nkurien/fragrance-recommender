@@ -658,7 +658,10 @@ def test_health_check_putconn_called_on_db_error(monkeypatch):
     response = client.get("/api/health")
 
     assert response.status_code == 200
-    assert "error" in response.json()["database"]
+    body = response.json()
+    assert body["status"] == "degraded"
+    assert body["database"] == "error"
+    assert "db is down" not in response.text
     mock_conn.rollback.assert_called_once()
     mock_pool.putconn.assert_called_once_with(mock_conn)
 
@@ -802,7 +805,48 @@ def test_recommend_skips_db_when_embedding_fails(client_with_mocks, monkeypatch)
     events = [json.loads(line) for line in response.text.strip().splitlines()]
     assert events[0]["type"] == "error"
     assert "embedding" in events[0]["detail"].lower()
+    assert "model crash" not in events[0]["detail"]
     main_module.db_pool.getconn.assert_not_called()
+
+
+def test_recommend_db_error_hides_internal_details(client_with_mocks):
+    mock_groq, mock_cur, client = client_with_mocks
+    mock_groq.chat.completions.with_raw_response.create.return_value = _mock_groq_response(
+        '{"embedding_text": "Notes: rose", "brand_filter": null, "exclude_name": null}'
+    )
+    mock_cur.execute.side_effect = Exception("secret host password leaked")
+
+    response = client.post("/api/recommend", json={"description": "floral"})
+    assert response.status_code == 200
+    events = [json.loads(line) for line in response.text.strip().splitlines()]
+    assert events == [{"type": "error", "detail": "Database query failed."}]
+
+
+def test_recommend_mid_stream_error_adds_separator(client_with_mocks):
+    mock_groq, _, client = client_with_mocks
+
+    def broken_stream():
+        delta = MagicMock()
+        delta.content = "Partial intro"
+        choice = MagicMock()
+        choice.delta = delta
+        chunk = MagicMock()
+        chunk.choices = [choice]
+        chunk.usage = None
+        chunk.x_groq = None
+        yield chunk
+        raise RuntimeError("stream reset")
+
+    mock_groq.chat.completions.with_raw_response.create.side_effect = [
+        _mock_groq_response(
+            '{"embedding_text": "Notes: rose", "brand_filter": null, "exclude_name": null}'
+        ),
+        _raw(broken_stream()),
+    ]
+
+    response = client.post("/api/recommend", json={"description": "floral"})
+    _, text = _parse_stream(response)
+    assert text.startswith("Partial intro\n\nMy sommelier reasoning is unavailable")
 
 
 # ---------------------------------------------------------------------------

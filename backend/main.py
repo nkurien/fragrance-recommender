@@ -231,7 +231,7 @@ def get_query_embedding(query_text: str) -> List[float]:
         elapsed = round((time.monotonic() - t0) * 1000)
         print(f"[embed] {elapsed}ms | FAILED ({e})")
         raise HTTPException(
-            status_code=500, detail=f"Failed to generate query embedding: {str(e)}"
+            status_code=500, detail="Failed to generate query embedding."
         )
 
 
@@ -250,12 +250,13 @@ def health_check():
             db_status = "healthy"
         except Exception as e:
             failed = True
-            db_status = f"error: {str(e)}"
+            print(f"[health] db check failed: {e}")
+            db_status = "error"
         finally:
             _return_conn(conn, failed=failed)
 
     return {
-        "status": "healthy",
+        "status": "healthy" if db_status == "healthy" else "degraded",
         "database": db_status,
         "groq": "configured" if groq_client else "unconfigured",
         "local_embeddings": "loaded" if embedding_model else "unloaded",
@@ -565,12 +566,12 @@ def recommend(request: RecommendRequest):
         except Exception as e:
             failed = True
             print(f"Database query error: {e}")
-            db_error = str(e)
+            db_error = True
         finally:
             _return_conn(conn, failed=failed)
 
         if db_error:
-            yield json.dumps({"type": "error", "detail": f"Database query failed: {db_error}"}) + "\n"
+            yield json.dumps({"type": "error", "detail": "Database query failed."}) + "\n"
             return
 
         # Send matches immediately so the sidebar populates without waiting for LLM
@@ -697,16 +698,18 @@ def recommend(request: RecommendRequest):
                 if retry_match
                 else " Please try again in a few minutes."
             )
+            prefix = "\n\n" if streamed_any else ""
             fallback = (
-                f"I've hit my usage limit for the moment and can't write descriptions right now.{retry_hint} In the meantime, here are the top matches I found: "
+                f"{prefix}I've hit my usage limit for the moment and can't write descriptions right now.{retry_hint} In the meantime, here are the top matches I found: "
                 + ", ".join(f"**{m.name}** by {m.brand}" for m in matches[:3])
                 + "."
             )
             yield json.dumps({"type": "token", "text": fallback}) + "\n"
         except Exception as e:
             print(f"Groq API error: {e}")
+            prefix = "\n\n" if streamed_any else ""
             fallback = (
-                "My sommelier reasoning is unavailable right now. Here are the top matches I found: "
+                f"{prefix}My sommelier reasoning is unavailable right now. Here are the top matches I found: "
                 + ", ".join(f"**{m.name}** by {m.brand}" for m in matches[:3])
                 + "."
             )
