@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import UsagePanel from './UsagePanel';
 import './App.css';
@@ -54,6 +54,7 @@ export default function App() {
   const [inputText, setInputText] = useState('');
   const [genderFilter, setGenderFilter] = useState('');
   const [loading, setLoading] = useState(false);
+  const [awaitingToken, setAwaitingToken] = useState(false);
   const [backendReady, setBackendReady] = useState(false);
   const [matches, setMatches] = useState([]);
   const [visibleCount, setVisibleCount] = useState(5);
@@ -110,7 +111,7 @@ export default function App() {
   // Scroll to bottom when messages list updates
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, loading]);
+  }, [messages, awaitingToken]);
 
   const handleSend = async (e) => {
     if (e) e.preventDefault();
@@ -120,9 +121,7 @@ export default function App() {
     setInputText('');
     setMessages(prev => [...prev, { sender: 'user', text: userMessage }]);
     setLoading(true);
-
-    // Add a placeholder sommelier message that we'll fill token by token
-    setMessages(prev => [...prev, { sender: 'sommelier', text: '', streaming: true }]);
+    setAwaitingToken(true);
 
     try {
       const apiUrl = import.meta.env.VITE_API_URL || '';
@@ -146,15 +145,15 @@ export default function App() {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
+      let gotFirstToken = false;
 
       const appendToken = (token) => {
         setMessages(prev => {
-          const updated = [...prev];
-          const last = updated[updated.length - 1];
+          const last = prev[prev.length - 1];
           if (last && last.streaming) {
-            updated[updated.length - 1] = { ...last, text: last.text + token };
+            return [...prev.slice(0, -1), { ...last, text: last.text + token }];
           }
-          return updated;
+          return [...prev, { sender: 'sommelier', text: token, streaming: true }];
         });
       };
 
@@ -177,7 +176,10 @@ export default function App() {
                 setHasNewResults(true);
               }
             } else if (event.type === 'token') {
-              if (loading) setLoading(false);
+              if (!gotFirstToken) {
+                gotFirstToken = true;
+                setAwaitingToken(false);
+              }
               appendToken(event.text);
             } else if (event.type === 'error') {
               throw new Error(event.detail);
@@ -203,6 +205,7 @@ export default function App() {
       });
     } finally {
       setLoading(false);
+      setAwaitingToken(false);
     }
   };
 
@@ -284,7 +287,7 @@ export default function App() {
               </div>
             ))}
             
-            {loading && (
+            {awaitingToken && (
               <div className="message sommelier">
                 <div className="avatar">
                   <SommelierAvatarIcon />
