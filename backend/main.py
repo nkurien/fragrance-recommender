@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from typing import Optional, List
+from typing import Literal, Optional, List
 from groq import Groq, RateLimitError
 from psycopg2.pool import ThreadedConnectionPool
 from dotenv import load_dotenv
@@ -129,14 +129,14 @@ if settings.groq_api_key:
 
 # Pydantic schemas
 class ChatMessage(BaseModel):
-    role: str  # 'user' or 'assistant'
-    content: str
+    role: Literal["user", "assistant"]
+    content: str = Field(..., max_length=4000)
 
 
 class RecommendRequest(BaseModel):
-    description: str
-    gender: Optional[str] = None
-    history: Optional[List[ChatMessage]] = Field(default_factory=list)
+    description: str = Field(..., min_length=1, max_length=1000)
+    gender: Optional[Literal["women", "men", "unisex"]] = None
+    history: Optional[List[ChatMessage]] = Field(default_factory=list, max_length=50)
 
 
 class FragranceMatch(BaseModel):
