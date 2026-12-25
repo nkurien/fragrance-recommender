@@ -69,41 +69,63 @@ def make_row(
         (None, None, None, [], []),
         # Gender only
         ("women", None, None, ["LOWER(gender) = LOWER(%s)"], ["women"]),
-        # Brand only (slug passthrough)
-        (None, "byredo", None, ["LOWER(brand) LIKE LOWER(%s)"], ["%byredo%"]),
-        # Brand with space → hyphenated in LIKE param
+        # Brand only
         (
             None,
-            "carolina herrera",
+            "Byredo",
             None,
-            ["LOWER(brand) LIKE LOWER(%s)"],
-            ["%carolina-herrera%"],
+            ["LOWER(REPLACE(brand, '-', ' ')) LIKE LOWER(%s)"],
+            ["%Byredo%"],
         ),
-        # Exclude name only (slug passthrough)
+        # Brand with space → preserved (matches perfumes.csv space-separated names)
+        (
+            None,
+            "Carolina Herrera",
+            None,
+            ["LOWER(REPLACE(brand, '-', ' ')) LIKE LOWER(%s)"],
+            ["%Carolina Herrera%"],
+        ),
+        # Brand with hyphen → normalized to space so both slug and real names match
+        (
+            None,
+            "carolina-herrera",
+            None,
+            ["LOWER(REPLACE(brand, '-', ' ')) LIKE LOWER(%s)"],
+            ["%carolina herrera%"],
+        ),
+        # Exclude name with hyphen → normalized to space
         (
             None,
             None,
             "slow-dance",
-            ["LOWER(name) NOT LIKE LOWER(%s)"],
-            ["%slow-dance%"],
+            ["LOWER(REPLACE(name, '-', ' ')) NOT LIKE LOWER(%s)"],
+            ["%slow dance%"],
         ),
-        # Exclude name with space → hyphenated
-        (None, None, "good girl", ["LOWER(name) NOT LIKE LOWER(%s)"], ["%good-girl%"]),
+        # Exclude name with space → preserved
+        (
+            None,
+            None,
+            "Good Girl",
+            ["LOWER(REPLACE(name, '-', ' ')) NOT LIKE LOWER(%s)"],
+            ["%Good Girl%"],
+        ),
+        # Whitespace-only filters are ignored
+        (None, "   ", "  ", [], []),
         # Gender + brand
         (
             "men",
-            "creed",
+            "Creed",
             None,
-            ["LOWER(gender) = LOWER(%s)", "LOWER(brand) LIKE LOWER(%s)"],
-            ["men", "%creed%"],
+            ["LOWER(gender) = LOWER(%s)", "LOWER(REPLACE(brand, '-', ' ')) LIKE LOWER(%s)"],
+            ["men", "%Creed%"],
         ),
         # Gender + exclude
         (
             "women",
             None,
-            "coco-mademoiselle",
-            ["LOWER(gender) = LOWER(%s)", "LOWER(name) NOT LIKE LOWER(%s)"],
-            ["women", "%coco-mademoiselle%"],
+            "Coco Mademoiselle",
+            ["LOWER(gender) = LOWER(%s)", "LOWER(REPLACE(name, '-', ' ')) NOT LIKE LOWER(%s)"],
+            ["women", "%Coco Mademoiselle%"],
         ),
         # All three
         (
@@ -112,10 +134,10 @@ def make_row(
             "santal-33",
             [
                 "LOWER(gender) = LOWER(%s)",
-                "LOWER(brand) LIKE LOWER(%s)",
-                "LOWER(name) NOT LIKE LOWER(%s)",
+                "LOWER(REPLACE(brand, '-', ' ')) LIKE LOWER(%s)",
+                "LOWER(REPLACE(name, '-', ' ')) NOT LIKE LOWER(%s)",
             ],
-            ["unisex", "%le-labo%", "%santal-33%"],
+            ["unisex", "%le labo%", "%santal 33%"],
         ),
     ],
 )
@@ -453,9 +475,9 @@ def test_brand_filter_nullified_when_exclude_name_set(
 
     # The SELECT always contains "brand" as a column; check for the WHERE filter condition
     if expect_brand_in_sql:
-        assert "lower(brand) like" in executed_query.lower()
+        assert "lower(replace(brand, '-', ' ')) like" in executed_query.lower()
     else:
-        assert "lower(brand) like" not in executed_query.lower()
+        assert "lower(replace(brand, '-', ' ')) like" not in executed_query.lower()
 
 
 # ---------------------------------------------------------------------------

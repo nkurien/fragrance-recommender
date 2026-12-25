@@ -158,12 +158,14 @@ def _build_conditions(
     if gender:
         conditions.append("LOWER(gender) = LOWER(%s)")
         params.append(gender)
-    if brand_filter:
-        conditions.append("LOWER(brand) LIKE LOWER(%s)")
-        params.append(f"%{brand_filter.replace(' ', '-')}%")
-    if exclude_name:
-        conditions.append("LOWER(name) NOT LIKE LOWER(%s)")
-        params.append(f"%{exclude_name.replace(' ', '-')}%")
+    if brand_filter and brand_filter.strip():
+        normalized_brand = brand_filter.replace("-", " ").strip()
+        conditions.append("LOWER(REPLACE(brand, '-', ' ')) LIKE LOWER(%s)")
+        params.append(f"%{normalized_brand}%")
+    if exclude_name and exclude_name.strip():
+        normalized_name = exclude_name.replace("-", " ").strip()
+        conditions.append("LOWER(REPLACE(name, '-', ' ')) NOT LIKE LOWER(%s)")
+        params.append(f"%{normalized_name}%")
     return conditions, params
 
 
@@ -389,12 +391,12 @@ def rewrite_query(description: str, history: list, gender: str | None = None) ->
         '"Gender: <men|women|unisex>. Notes: <comma-separated notes>. Accords: <comma-separated accords>". '
         "If the user references a specific fragrance by name, describe its known scent profile in notes/accords. "
         "Use conversation history to resolve follow-ups like 'something newer' or 'by that brand'.\n"
-        "- \"brand_filter\": lowercase hyphenated brand slug (e.g. 'creed', 'carolina-herrera') ONLY if the user "
+        "- \"brand_filter\": brand name as written (e.g. 'Creed', 'Carolina Herrera') ONLY if the user "
         "explicitly wants results FROM a specific brand (e.g. 'recommend me a Creed', 'show me Dior fragrances'). "
         "IMPORTANT: set to null when the brand only identifies a source fragrance in a 'similar to' query "
-        "(e.g. 'something like Aventus by Creed' → brand_filter=null, exclude_name='aventus'). "
+        "(e.g. 'something like Aventus by Creed' → brand_filter=null, exclude_name='Aventus'). "
         "Also null if the brand appears only in previous assistant responses or if the user wants to avoid a brand.\n"
-        "- \"exclude_name\": lowercase hyphenated fragrance name slug (e.g. 'good-girl', 'aventus') if the user "
+        "- \"exclude_name\": fragrance name as written (e.g. 'Good Girl', 'Aventus') if the user "
         "wants something SIMILAR TO a named fragrance, so we exclude that fragrance from results. null otherwise.\n"
         "Return ONLY valid JSON. No explanation, no markdown."
     )
