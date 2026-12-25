@@ -634,9 +634,12 @@ def recommend(request: RecommendRequest):
             )
             usage = None
             for chunk in raw.parse():
-                # Groq puts usage on the final chunk, which also carries choices
-                if getattr(chunk, "usage", None):
-                    usage = chunk.usage
+                # Groq puts stream usage on the final chunk, either top-level or under x_groq.usage
+                chunk_usage = getattr(chunk, "usage", None) or getattr(
+                    getattr(chunk, "x_groq", None), "usage", None
+                )
+                if chunk_usage:
+                    usage = chunk_usage
                 if not chunk.choices:
                     continue
                 # gpt-oss writes fragrance slugs with U+2011 non-breaking hyphens

@@ -265,7 +265,9 @@ def _mock_groq_response(content: str, headers: dict | None = None):
     return _raw(response, headers)
 
 
-def _mock_groq_stream(text: str, usage=None, headers: dict | None = None):
+def _mock_groq_stream(
+    text: str, usage=None, x_groq_usage=None, headers: dict | None = None
+):
     """Mock a streaming Groq response (used for the recommendation call)."""
     delta = MagicMock()
     delta.content = text
@@ -274,6 +276,11 @@ def _mock_groq_stream(text: str, usage=None, headers: dict | None = None):
     chunk = MagicMock()
     chunk.choices = [choice]
     chunk.usage = usage
+    if x_groq_usage is not None:
+        chunk.x_groq = MagicMock()
+        chunk.x_groq.usage = x_groq_usage
+    else:
+        chunk.x_groq = None
     return _raw(iter([chunk]), headers)
 
 
@@ -810,6 +817,29 @@ def test_recommend_records_streamed_usage(client_with_mocks, no_usage_writes):
     _, model, usage, _, headers = recommend_call[0]
     assert model == "openai/gpt-oss-120b"
     assert (usage.prompt_tokens, usage.completion_tokens) == (900, 300)
+    assert headers == RATE_HEADERS
+
+
+def test_recommend_records_streamed_x_groq_usage(client_with_mocks, no_usage_writes):
+    """Groq's streaming API reports token usage on chunk.x_groq.usage when chunk.usage is None."""
+    mock_groq, _, client = client_with_mocks
+    mock_groq.chat.completions.with_raw_response.create.side_effect = [
+        _mock_groq_response(
+            '{"embedding_text": "Notes: rose", "brand_filter": null, "exclude_name": null}'
+        ),
+        _mock_groq_stream(
+            "Here are my picks.", x_groq_usage=_usage(850, 275), headers=RATE_HEADERS
+        ),
+    ]
+
+    client.post("/api/recommend", json={"description": "something floral"})
+
+    recommend_call = next(
+        c for c in no_usage_writes.call_args_list if c[0][0] == "recommend"
+    )
+    _, model, usage, _, headers = recommend_call[0]
+    assert model == "openai/gpt-oss-120b"
+    assert (usage.prompt_tokens, usage.completion_tokens) == (850, 275)
     assert headers == RATE_HEADERS
 
 
